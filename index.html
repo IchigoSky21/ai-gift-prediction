@@ -8,7 +8,7 @@
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://ai-gift-prediction.vercel.app/">
 <meta property="og:title" content="GIFTo — AI Gift Assistant">
-<meta property="og:description" content="Temukan kado sempurna dengan bantuan AI. Rekomendasi personal, foto produk nyata, langsung ke Tokopedia & Shopee.">
+<meta property="og:description" content="Temukan kado sempurna dengan bantuan AI. Rekomendasi personal, foto ilustrasi, langsung ke Tokopedia & Shopee.">
 <meta property="og:image" content="https://ai-gift-prediction.vercel.app/og-image.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="manifest" href="manifest.json">
@@ -396,6 +396,15 @@ html.dark .price-tag { color: var(--accent); border-color: #4A3010; }
   animation: pulse 1.5s infinite;
 }
 @keyframes pulse { 0%,100%{opacity:.7} 50%{opacity:.4} }
+.card-img-credit {
+  position: absolute; left: 0; right: 0; bottom: 0; padding: 14px 6px 4px;
+  background: linear-gradient(to top, rgba(0,0,0,.6), transparent);
+  font-family: var(--sans); font-size: 9px; line-height: 1.2; color: #fff;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-decoration: none;
+}
+.card-img-credit:hover { text-decoration: underline; }
+.footer-credit a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.footer-credit a:hover { color: var(--accent); }
 
 /* ── Skeleton ───────────────────────────────────────── */
 .skel {
@@ -476,7 +485,7 @@ footer {
     <span class="ticker-item">Langsung ke Tokopedia &amp; Shopee</span><span class="ticker-sep">★</span>
     <span class="ticker-item">Simpan Favorit &amp; Riwayat</span><span class="ticker-sep">★</span>
     <span class="ticker-item">Rekomendasi Personal &amp; Unik</span><span class="ticker-sep">★</span>
-    <span class="ticker-item">Foto Produk Nyata dari Pexels</span><span class="ticker-sep">★</span>
+    <span class="ticker-item">Foto Ilustrasi dari Pexels</span><span class="ticker-sep">★</span>
     <span class="ticker-item">PWA — Install di HP kamu</span><span class="ticker-sep" style="margin-right:32px">★</span>
   </div>
 </div>
@@ -589,7 +598,7 @@ footer {
 <footer>
   <div class="footer-inner">
     <div class="footer-logo">GIF<em>To</em></div>
-    <span class="footer-credit">AI GIFT ASSISTANT · by @IchigoSky21</span>
+    <span class="footer-credit">AI GIFT ASSISTANT · by @IchigoSky21 · Foto oleh <a href="https://www.pexels.com" target="_blank" rel="noopener noreferrer">Pexels</a></span>
   </div>
 </footer>
 
@@ -618,6 +627,9 @@ let favs        = lsGet('gifto_favs_v2', []);
 let history     = lsGet('gifto_hist_v2', []);
 let currentRecs = [];
 let formInput   = {};
+let nextModifier = null; // 'murah' | 'unik' | null — dikirim terpisah, tidak mengubah isi form
+const MOD_LABEL = { murah: 'lebih murah', unik: 'paling unik' };
+const isNarrow = () => window.matchMedia('(max-width: 680px)').matches; // foto disembunyikan di layar sempit
 let isDark      = lsGet('gifto_theme', null) === 'dark' ||
                   (!lsGet('gifto_theme', null) && window.matchMedia('(prefers-color-scheme: dark)').matches);
 let scramTimer  = null;
@@ -781,7 +793,7 @@ function addToHistory(input, recs) {
   history.unshift({
     id: Date.now().toString(),
     ts: new Date().toLocaleString('id-ID', { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' }),
-    label: input.hubungan + ' · ' + input.acara + ' · Rp' + Number(input.budget).toLocaleString('id-ID'),
+    label: input.hubungan + ' · ' + input.acara + ' · Rp' + Number(input.budget).toLocaleString('id-ID') + (input.modifier ? ' · ' + MOD_LABEL[input.modifier] : ''),
     recs
   });
   if (history.length > 10) history.pop();
@@ -826,14 +838,33 @@ function renderFavsPanel() {
 }
 
 // ── Photo fetch ───────────────────────────────────────
+// kado.photo: undefined = belum dicari, false = sudah dicari & tidak ada, object = {src, photographer, photographerUrl, ...}
+// Disimpan di objek rekomendasi, jadi riwayat/koleksi tidak perlu memanggil Pexels lagi.
+function persistPhotos() {
+  try { lsSet('gifto_hist_v2', history); lsSet('gifto_favs_v2', favs); } catch {}
+}
+function addCredit(wrapEl, photo) {
+  if (!photo || !photo.photographer || wrapEl.querySelector('.card-img-credit')) return;
+  const a = document.createElement('a'); a.className = 'card-img-credit';
+  a.href = photo.photographerUrl || photo.pageUrl || 'https://www.pexels.com';
+  a.target = '_blank'; a.rel = 'noopener noreferrer';
+  a.textContent = 'Foto: ' + photo.photographer;
+  a.title = 'Photo by ' + photo.photographer + ' on Pexels';
+  wrapEl.appendChild(a);
+}
 async function fetchPhoto(kado, imgEl, wrapEl) {
+  if (kado.photo) { imgEl.src = kado.photo.src; addCredit(wrapEl, kado.photo); return; }
+  if (kado.photo === false) { imgEl.dispatchEvent(new Event('error')); return; }
+  if (isNarrow()) return; // wrap disembunyikan via CSS, hemat kuota Pexels
   try {
     const q = encodeURIComponent(kado.keywordInggris || kado.kataKunciPencarian || 'gift box present');
     const res = await fetch('/api/pexels?query=' + q);
+    if (!res.ok) throw new Error('HTTP ' + res.status); // jangan cache kegagalan sementara (429/5xx)
     const data = await res.json();
-    if (data.photos && data.photos.length) {
-      imgEl.src = data.photos[0].src.medium;
-    } else { imgEl.dispatchEvent(new Event('error')); }
+    if (data.photo && data.photo.src) {
+      kado.photo = data.photo; persistPhotos();
+      imgEl.src = data.photo.src; addCredit(wrapEl, data.photo);
+    } else { kado.photo = false; persistPhotos(); imgEl.dispatchEvent(new Event('error')); }
   } catch { imgEl.dispatchEvent(new Event('error')); }
 }
 
@@ -875,7 +906,7 @@ function createCard(kado, index) {
   topRow.appendChild(title); topRow.appendChild(favBtn);
 
   const priceRow = document.createElement('div'); priceRow.className = 'price-row';
-  const priceLbl = document.createElement('span'); priceLbl.className = 'price-lbl'; priceLbl.textContent = 'estimasi';
+  const priceLbl = document.createElement('span'); priceLbl.className = 'price-lbl'; priceLbl.textContent = 'estimasi AI';
   const priceTag = document.createElement('span'); priceTag.className = 'price-tag'; priceTag.textContent = kado.estimasiHarga;
   priceRow.appendChild(priceLbl); priceRow.appendChild(priceTag);
 
@@ -952,25 +983,32 @@ function renderResults(recs) {
 }
 
 // ── Filter buttons ────────────────────────────────────
-el('filterCheap').addEventListener('click', () => {
-  el('hobi').value += ', cari yang lebih murah dan terjangkau';
-  el('giftForm').dispatchEvent(new Event('submit'));
-});
-el('filterUnique').addEventListener('click', () => {
-  el('hobi').value += ', cari yang paling unik dan tidak biasa';
-  el('giftForm').dispatchEvent(new Event('submit'));
-});
+// Modifier dikirim sebagai field terpisah; isi form (hobi) tidak diubah.
+el('filterCheap').addEventListener('click', () => { nextModifier = 'murah'; el('giftForm').requestSubmit(); });
+el('filterUnique').addEventListener('click', () => { nextModifier = 'unik'; el('giftForm').requestSubmit(); });
 
 // ── Form submit ───────────────────────────────────────
+function errorMessage(status) {
+  if (status === 429) return 'Terlalu banyak permintaan. Tunggu sebentar lalu coba lagi.';
+  if (status === 403) return 'Permintaan ditolak. Muat ulang halaman lalu coba lagi.';
+  if (status === 400) return 'Data form belum valid. Periksa isian lalu coba lagi.';
+  if (status === 504) return 'AI terlalu lama merespons. Coba lagi.';
+  return 'Gagal mengambil rekomendasi. Coba lagi.';
+}
 el('giftForm').addEventListener('submit', async e => {
   e.preventDefault();
+  const modifier = nextModifier; nextModifier = null;
   const budget = rawRp(el('budget').value);
   const usia   = Number(el('usia').value);
+  const hobi   = el('hobi').value.trim();
   const errEl  = el('formError'); const errMsg = el('formErrorMsg');
   errEl.style.display = 'none';
 
   if (!usia || usia < 1 || usia > 120) {
     errMsg.textContent = 'Usia harus antara 1–120 tahun.'; errEl.style.display = 'block'; return;
+  }
+  if (hobi.length < 2) {
+    errMsg.textContent = 'Isi hobi / minat penerima (minimal 2 karakter).'; errEl.style.display = 'block'; return;
   }
   if (!budget || Number(budget) < 1000) {
     errMsg.textContent = 'Budget minimal Rp1.000.'; errEl.style.display = 'block'; return;
@@ -981,38 +1019,33 @@ el('giftForm').addEventListener('submit', async e => {
     acara:    el('acara').value,
     gender:   el('gender').value,
     usia,
-    hobi:     el('hobi').value,
-    budget
+    hobi,
+    budget,
+    modifier
   };
 
   const btn = el('submitBtn'); btn.disabled = true;
   startPhrases(); showSkeletons();
 
-  const prompt = 'Berikan 6 rekomendasi kado yang sangat bervariasi dan unik untuk '
-    + formInput.hubungan + ' (' + formInput.gender + ') dalam rangka ' + formInput.acara
-    + ', usia ' + formInput.usia + ' tahun, hobi/minat: ' + formInput.hobi
-    + '. Budget maksimal Rp' + budget
-    + '. Format JSON: {recommendations:[{namaKado,estimasiHarga,alasan,kataKunciPencarian,keywordInggris}]}';
-
   try {
     const res = await fetch('/api/gemini', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt })
+      body: JSON.stringify(formInput)
     });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
+    if (!res.ok) { const er = new Error('HTTP ' + res.status); er.status = res.status; throw er; }
     const data = await res.json();
-    const text = data.candidates[0].content.parts[0].text.replace(/```json|```/g, '');
-    currentRecs = JSON.parse(text).recommendations;
+    if (!Array.isArray(data.recommendations) || !data.recommendations.length) throw new Error('Respons kosong');
+    currentRecs = data.recommendations;
     renderResults(currentRecs);
     addToHistory(formInput, currentRecs);
-    showToast('6 rekomendasi siap ↓');
+    showToast(currentRecs.length + ' rekomendasi siap ↓');
   } catch (err) {
     el('resultsContainer').innerHTML = '';
     el('resultsSection').style.display = 'none';
     el('emptyState').style.display = 'block';
-    errMsg.textContent = 'Gagal mengambil rekomendasi. Coba lagi.';
+    errMsg.textContent = errorMessage(err.status);
     errEl.style.display = 'block';
-    showToast('Koneksi gagal, coba ulangi');
+    showToast(err.status === 429 ? 'Terlalu banyak permintaan' : 'Gagal, coba ulangi');
   } finally {
     stopPhrases(); btn.disabled = false;
   }

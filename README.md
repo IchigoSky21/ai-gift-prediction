@@ -13,8 +13,9 @@ GIFTo is a web-based AI gift assistant that helps users discover gift ideas base
 ## ✨ Features
 
 - **AI-powered recommendations** — Generates personalized gift suggestions through the Google Gemini API.
-- **Budget-aware suggestions** — The recommendation request includes the user's budget as part of the input.
-- **Gift imagery** — Uses the Pexels API to retrieve a representative landscape image for a gift search.
+- **Budget-aware suggestions** — The user's budget is validated server-side and passed to the model; prices shown are AI estimates.
+- **Result filters** — "Budget Rendah" / "Paling Unik" re-run the search with a separate modifier instead of editing the form.
+- **Gift imagery** — Uses the Pexels API for a representative photo per gift, with photographer credit. Photos are cached in the saved history/favorites so reopening them costs no extra API calls.
 - **Favorites** — Save gift ideas for later reference.
 - **Search history** — Revisit previous gift searches from the application interface.
 - **Sharing** — Share gift ideas through WhatsApp.
@@ -26,8 +27,8 @@ GIFTo is a web-based AI gift assistant that helps users discover gift ideas base
 ## 🧠 How It Works
 
 1. The user provides information about the recipient, occasion, age, hobbies, and budget.
-2. The frontend sends the gift request to the `/api/gemini` serverless endpoint.
-3. The serverless function validates the request and forwards it to Google's Generative Language API using the `GEMINI_API_KEY` environment variable.
+2. The frontend sends **structured fields** (not a raw prompt) to `/api/gemini`.
+3. The serverless function validates every field against allowlists/ranges, builds the prompt itself, and calls Google's Generative Language API (default model `gemini-3.8-flash`, thinking level `low`) using `GEMINI_API_KEY`. The API key is sent in a header, never in the URL.
 4. Gift results are displayed in the frontend.
 5. The application can request a representative image through `/api/pexels`, which uses the `PEXELS_API_KEY` environment variable.
 6. Users can save, revisit, share, or search for selected gift ideas through the available UI actions.
@@ -68,6 +69,10 @@ The serverless functions require the following environment variables in the Verc
 ```env
 GEMINI_API_KEY=your_gemini_api_key
 PEXELS_API_KEY=your_pexels_api_key
+
+# Optional
+GEMINI_MODEL=gemini-3.8-flash        # override the model without a redeploy of code
+ALLOWED_ORIGINS=my-custom-domain.com  # extra hosts allowed to call /api/* (comma-separated)
 ```
 
 Do **not** commit API keys to the repository. The application is designed so these credentials are accessed by the serverless functions through environment variables.
@@ -84,13 +89,13 @@ If you only want to inspect the frontend, `index.html` can be opened directly in
 
 ### `POST /api/gemini`
 
-Accepts a JSON body containing a `prompt` string. The serverless function validates the request before forwarding it to the configured Gemini model.
+Accepts JSON: `{ hubungan, acara, gender, usia, hobi, budget, modifier? }`. `hubungan`, `acara`, `gender` and `modifier` (`murah` | `unik`) must match server-side allowlists; `usia` is 1–120, `budget` is Rp1.000–Rp1.000.000.000, `hobi` is capped at 300 characters. Returns `{ recommendations: [{ namaKado, estimasiHarga, alasan, kataKunciPencarian, keywordInggris }] }` (max 6). Upstream rate limits are surfaced as HTTP 429.
 
 ### `GET /api/pexels?query=<term>`
 
-Accepts a gift-related image search query and requests one landscape image from Pexels.
+Returns `{ photo: { src, alt, photographer, photographerUrl, pageUrl } | null }` for one landscape image. Responses are CDN-cached (`s-maxage=86400`) to protect the Pexels quota (200 requests/hour by default).
 
-Both endpoints include basic method, input, and origin validation.
+Both endpoints validate the HTTP method, input, and that the request comes from the same host (or `localhost` / `ALLOWED_ORIGINS`).
 
 ## 📱 PWA & Caching
 
@@ -102,10 +107,13 @@ The repository includes several basic deployment protections through `vercel.jso
 
 The API functions also restrict allowed origins and validate incoming input before making upstream API requests.
 
+**Rate limiting** is not implemented in code. Add a rule in the Vercel dashboard (Firewall → Custom Rules → Rate Limit) for `/api/gemini`, e.g. ~10 requests/minute per IP, and a looser one for `/api/pexels`. An origin check only deters casual browser abuse; it does not stop scripted clients, so the rate limit matters.
+
 ## 📌 Current Limitations
 
 - Gift recommendations depend on the availability and behavior of the configured Gemini API.
-- Gift images are representative Pexels images rather than verified product listings.
+- Gift images are illustrative Pexels photos rather than verified product listings, and prices are AI estimates.
+- Pexels requires visible attribution; the app shows the photographer credit on each photo and a "Pexels" link in the footer — keep both if you modify the UI.
 - The PWA service worker provides offline caching for the application shell; the AI and image APIs still require network access.
 - Product links to Tokopedia and Shopee are search links, not an integrated checkout or product catalog.
 
