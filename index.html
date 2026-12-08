@@ -993,6 +993,7 @@ function errorMessage(status) {
   if (status === 403) return 'Permintaan ditolak. Muat ulang halaman lalu coba lagi.';
   if (status === 400) return 'Data form belum valid. Periksa isian lalu coba lagi.';
   if (status === 504) return 'AI terlalu lama merespons. Coba lagi.';
+  if (status === 503) return 'Layanan AI sedang sibuk. Coba lagi dalam beberapa detik.';
   return 'Gagal mengambil rekomendasi. Coba lagi.';
 }
 el('giftForm').addEventListener('submit', async e => {

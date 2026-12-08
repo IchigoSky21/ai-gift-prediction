@@ -3,6 +3,11 @@
 // jadi endpoint ini tidak bisa dipakai sebagai proxy Gemini serbaguna.
 
 const MODEL = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
+// Model cadangan dipakai bila model utama sibuk (503/500/504), tidak tersedia (404), atau kena limit (429).
+// Isi GEMINI_FALLBACK_MODEL=none untuk menonaktifkan.
+const FALLBACK = (process.env.GEMINI_FALLBACK_MODEL ?? 'gemini-3.5-flash').trim();
+const TRANSIENT = [429, 500, 503, 504];
+const BUDGET_MS = 27000; // maxDuration fungsi = 30 dtk
 
 const HUBUNGAN = ['Teman', 'Sahabat', 'Pacar', 'Suami/Istri', 'Orang Tua', 'Anak', 'Saudara', 'Atasan/Bos', 'Rekan Kerja', 'Guru/Dosen'];
 const ACARA = ['Ulang Tahun', 'Anniversary', 'Wisuda', 'Pernikahan', 'Kelahiran Bayi', 'Kenaikan Jabatan', 'Lebaran', 'Natal', 'Perpisahan', 'Tanpa Acara Khusus'];
@@ -97,11 +102,11 @@ function configVariants() {
   ];
 }
 
-async function callGemini(key, prompt, generationConfig) {
+async function callGemini(key, model, prompt, generationConfig, timeoutMs) {
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 25000);
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    return await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(MODEL) + ':generateContent', {
+    return await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig }),
@@ -109,6 +114,7 @@ async function callGemini(key, prompt, generationConfig) {
     });
   } finally { clearTimeout(t); }
 }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 function parseRecs(data) {
   const parts = data?.candidates?.[0]?.content?.parts;
@@ -144,20 +150,44 @@ export default async function handler(req, res) {
   if (!key) return res.status(500).json({ error: 'Config error' });
 
   const prompt = buildPrompt(value);
+  const models = [MODEL];
+  if (FALLBACK && FALLBACK.toLowerCase() !== 'none' && FALLBACK !== MODEL) models.push(FALLBACK);
+  const started = Date.now();
+  const left = () => BUDGET_MS - (Date.now() - started);
   let lastStatus = 0;
   try {
-    for (const cfg of configVariants()) {
-      const r = await callGemini(key, prompt, cfg);
-      lastStatus = r.status;
-      if (r.status === 429) return res.status(429).json({ error: 'Terlalu banyak permintaan. Coba lagi sebentar lagi.' });
-      if (r.status === 400) { console.error('gemini 400 with config keys:', Object.keys(cfg).join(',')); continue; }
-      if (!r.ok) { console.error('gemini upstream status', r.status); return res.status(502).json({ error: 'Upstream error' }); }
-      const recs = parseRecs(await r.json());
-      if (recs) return res.status(200).json({ recommendations: recs });
-      console.error('gemini unparseable response');
-      return res.status(502).json({ error: 'Respons AI tidak valid' });
+    for (const model of models) {
+      let giveUpModel = false;
+      for (const cfg of configVariants()) {
+        if (giveUpModel) break;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (left() < 2500) { console.error('gemini time budget exhausted'); return res.status(504).json({ error: 'Timeout' }); }
+          const r = await callGemini(key, model, prompt, cfg, Math.min(14000, left()));
+          lastStatus = r.status;
+          if (r.ok) {
+            const recs = parseRecs(await r.json());
+            if (recs) {
+              if (model !== MODEL) console.error('gemini served by fallback model', model);
+              return res.status(200).json({ recommendations: recs });
+            }
+            console.error('gemini unparseable response from', model);
+            giveUpModel = true; break;
+          }
+          if (r.status === 400) { console.error('gemini 400 (' + model + ') with config keys:', Object.keys(cfg).join(',')); break; } // varian config berikutnya
+          if (r.status === 404) { console.error('gemini model not found:', model); giveUpModel = true; break; }
+          if (TRANSIENT.includes(r.status)) {
+            console.error('gemini upstream status', r.status, '(' + model + ') attempt', attempt + 1);
+            if (r.status !== 429 && attempt === 0) { await sleep(800); continue; } // coba ulang sekali
+            giveUpModel = true; break; // lanjut ke model cadangan
+          }
+          console.error('gemini upstream status', r.status, '(' + model + ')');
+          giveUpModel = true; break;
+        }
+      }
     }
-    console.error('gemini all config variants failed, last status', lastStatus);
+    console.error('gemini all models failed, last status', lastStatus);
+    if (lastStatus === 429) return res.status(429).json({ error: 'Terlalu banyak permintaan. Coba lagi sebentar lagi.' });
+    if ([500, 503, 504].includes(lastStatus)) return res.status(503).json({ error: 'AI sedang sibuk' });
     return res.status(502).json({ error: 'Upstream error' });
   } catch (e) {
     console.error('gemini handler error', e?.name || e);
