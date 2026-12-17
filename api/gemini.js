@@ -162,7 +162,15 @@ export default async function handler(req, res) {
         if (giveUpModel) break;
         for (let attempt = 0; attempt < 2; attempt++) {
           if (left() < 2500) { console.error('gemini time budget exhausted'); return res.status(504).json({ error: 'Timeout' }); }
-          const r = await callGemini(key, model, prompt, cfg, Math.min(14000, left()));
+          // Model utama dibatasi 9 dtk bila ada cadangan, supaya cadangan masih punya waktu.
+          const cap = models.length > 1 && model === MODEL ? 9000 : 14000;
+          const t0 = Date.now();
+          let r;
+          try { r = await callGemini(key, model, prompt, cfg, Math.min(cap, left())); }
+          catch (e) {
+            if (e?.name === 'AbortError') { console.error('gemini timeout (' + model + ')'); lastStatus = 504; giveUpModel = true; break; }
+            throw e;
+          }
           lastStatus = r.status;
           if (r.ok) {
             const recs = parseRecs(await r.json());
@@ -177,7 +185,7 @@ export default async function handler(req, res) {
           if (r.status === 404) { console.error('gemini model not found:', model); giveUpModel = true; break; }
           if (TRANSIENT.includes(r.status)) {
             console.error('gemini upstream status', r.status, '(' + model + ') attempt', attempt + 1);
-            if (r.status !== 429 && attempt === 0) { await sleep(800); continue; } // coba ulang sekali
+            if (r.status !== 429 && attempt === 0 && Date.now() - t0 < 3000) { await sleep(800); continue; } // retry hanya bila gagalnya cepat // coba ulang sekali
             giveUpModel = true; break; // lanjut ke model cadangan
           }
           console.error('gemini upstream status', r.status, '(' + model + ')');
